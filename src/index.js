@@ -6,6 +6,7 @@ import { freshNight, editable, assign, drawHidden, buildPlan, deliver } from './
 import { detectPlayers, recommend, formatSuggestion } from './setup-advisor.js';
 import { roles, roleChoices, findRole, catalogEntry } from './catalog.js';
 import { effects, noteRecord, setCondition, addNote, removeNote, playerMarkers } from './story-notes.js';
+import { newVotingDay, openBallot, castVote, closeBallot, tally, resultText, ballotText } from './ballot.js';
 import { openStore, partitionMembers, eachSafe, serialByGuild } from './core.js';
 
 const {DISCORD_TOKEN:token, DISCORD_GUILD_ID:guildId}=process.env;
@@ -26,6 +27,18 @@ const commands=[
   command('night','Pisahkan pemain ke cottage privat'),
   command('day','Kembalikan pemain ke Town Square'),
   command('vote','Kumpulkan pemain dari ruang diskusi'),
+  command('ballot','Voting nominasi interaktif (Storyteller)')
+    .addSubcommand(c=>c.setName('nominate').setDescription('Mulai voting publik untuk satu nominasi')
+      .addUserOption(o=>o.setName('nominator').setDescription('Pemain yang menominasikan').setRequired(true))
+      .addUserOption(o=>o.setName('nominee').setDescription('Pemain yang dinominasikan').setRequired(true)))
+    .addSubcommand(c=>c.setName('adjust').setDescription('Koreksi suara sebelum ditutup')
+      .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true))
+      .addStringOption(o=>o.setName('choice').setDescription('Suara yang berlaku').setRequired(true).addChoices({name:'Yes',value:'yes'},{name:'Pass',value:'pass'},{name:'Clear',value:'clear'})))
+    .addSubcommand(c=>c.setName('close').setDescription('Kunci voting aktif dan hitung hasil'))
+    .addSubcommand(c=>c.setName('cancel').setDescription('Batalkan voting aktif tanpa memakai ghost vote'))
+    .addSubcommand(c=>c.setName('refresh').setDescription('Perbarui pesan voting aktif jika tampilan tertinggal'))
+    .addSubcommand(c=>c.setName('result').setDescription('Lihat semua hasil nominasi hari ini'))
+    .addSubcommand(c=>c.setName('end').setDescription('Tutup nominasi hari ini dan umumkan kandidat eksekusi')),
   command('timer','Mulai timer diskusi dan kumpulkan pemain setelah selesai')
     .addIntegerOption(o=>o.setName('minutes').setDescription('Durasi menit').setRequired(true).setMinValue(1).setMaxValue(30)),
   command('stoptimer','Batalkan timer diskusi'),
@@ -112,7 +125,7 @@ function panel() {
   return [new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('mk:night').setLabel('Night').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('mk:day').setLabel('Day').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('mk:vote').setLabel('Vote').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('mk:vote').setLabel('Gather for Vote').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('mk:stoptimer').setLabel('Stop timer').setStyle(ButtonStyle.Danger),
     new ButtonBuilder().setCustomId('mk:notes').setLabel('Notes').setStyle(ButtonStyle.Secondary)
   )];
@@ -180,6 +193,7 @@ async function cottageFor(guild,cfg,state,controller) {
 }
 async function transition(guild,cfg,controller,mode) {
   const {square}=await getTown(guild,cfg);
+  if(mode!=='vote' && cfg.voting?.active)throw Error('Tutup atau batalkan voting aktif dahulu.');
   if(mode!=='vote') cancelTimer(guild.id);
   const states=[...guild.voiceStates.cache.values()];
   const targets=partitionMembers(states,cfg,controller,m=>isStoryteller(m,cfg),mode);
@@ -193,7 +207,7 @@ async function transition(guild,cfg,controller,mode) {
     if(!target.permissionsFor(bot)?.has([P.ViewChannel,P.Connect,P.MoveMembers])) throw new Error('Permission bot tidak cukup di tujuan.');
     await latest.setChannel(target.id,'MALVIDRA Clocktower Observer '+mode);
   });
-  if(mode==='night' || mode==='day') {cfg.phase=result.failed.length?'partial-'+mode:mode;store.set(guild.id,cfg);}
+  if(mode==='night' || mode==='day') {if(mode==='day'&&!result.failed.length&&['night','partial-night','partial-day'].includes(cfg.phase))cfg.voting=newVotingDay();cfg.phase=result.failed.length?'partial-'+mode:mode;store.set(guild.id,cfg);}
   for(const f of result.failed) console.error('[move]',mode,f.item.id,errorLabel(f.error));
   return {summary:mode.toUpperCase()+': '+result.ok.length+' berhasil, '+result.failed.length+' gagal. (Pemain target '+targets.length+')',
     details:result.failed.map(f=>f.item.member.displayName+': '+errorLabel(f.error)).join('\n').slice(0,1400)};
@@ -244,6 +258,7 @@ async function storyNotes(i,cfg){
   }
   if(sub==='status'){
     const key=i.options.getString('condition',true);const active=i.options.getBoolean('active',true);
+    if(cfg.voting?.active&&['dead','ghost-vote-used'].includes(key))throw Error('Tutup atau batalkan voting aktif sebelum mengubah status hidup/ghost vote.');
     setCondition(night,id,key,active,i.options.getString('source')??'',i.options.getString('until')??'');
     store.set(i.guildId,{...cfg,firstNight:night});
     return effects[key].name+': '+(active?'aktif':'dihapus')+' untuk <@'+id+'>. '+effects[key].text;
@@ -266,6 +281,7 @@ async function firstNight(i,cfg,name) {
   const persist=()=>store.set(guild.id,{...cfg,firstNight:night});
   const mentions={parse:[]};
   const sub=name==='firstnight'?i.options.getSubcommand():'send';
+  if(cfg.voting?.active&&['assign','pick','remove','reset'].includes(sub))throw Error('Tutup atau batalkan voting aktif dahulu.');
   if(sub==='assign'||sub==='pick'){
     editable(night);
     const user=i.options.getUser('player',true);
@@ -302,7 +318,7 @@ async function firstNight(i,cfg,name) {
   }
   if(sub==='reset'){
     if(!i.options.getBoolean('confirm',true))return 'Reset dibatalkan.';
-    delete cfg.firstNight;store.set(guild.id,cfg);nightPreviews.delete(guild.id);return 'Data First Night direset. DM lama tidak dapat ditarik kembali.';
+    delete cfg.firstNight;delete cfg.voting;store.set(guild.id,cfg);nightPreviews.delete(guild.id);return 'Data First Night direset. DM lama tidak dapat ditarik kembali.';
   }
   if(sub==='inspect'){
     const id=i.options.getUser('player',true).id;
@@ -348,6 +364,79 @@ async function firstNight(i,cfg,name) {
   }
   throw new Error('Subcommand First Night tidak dikenal.');
 }
+// Queue voting interactions so rapid simultaneous clicks are processed in order.
+const ballotQueues=new Map();
+function queueBallot(id,task){
+  const prev=ballotQueues.get(id)??Promise.resolve();
+  const next=prev.catch(()=>{}).then(task);
+  ballotQueues.set(id,next);
+  return next.finally(()=>{if(ballotQueues.get(id)===next)ballotQueues.delete(id);});
+}
+function ballotComponents(b){
+  const btn=(action,label,style)=>new ButtonBuilder().setCustomId('mk:ballot:'+b.id+':'+action).setLabel(label).setStyle(style);
+  return [new ActionRowBuilder().addComponents(
+    btn('yes','Yes / Execute',ButtonStyle.Danger),btn('pass','Pass',ButtonStyle.Secondary),
+    btn('close','Close · ST',ButtonStyle.Primary),btn('cancel','Cancel · ST',ButtonStyle.Secondary))];
+}
+async function updateBallotMessage(i,b,day,status='active'){
+  const channel=await i.guild.channels.fetch(b.channelId);
+  const message=await channel.messages.fetch(b.messageId);
+  await message.edit({content:ballotText(b,day,status),components:status==='active'?ballotComponents(b):[],allowedMentions:{parse:[]}});
+}
+async function handleBallot(i){
+  const button=i.isButton(), parts=button?i.customId.split(':'):[];
+  await i.deferReply({flags:MessageFlags.Ephemeral});
+  try {
+    const response=await queueBallot(i.guildId,()=>lock(i.guildId,async()=>{
+      const cfg=store.get(i.guildId);
+      if(!cfg)throw Error('Town belum dikonfigurasi.');
+      const sub=button?parts[3]:i.options.getSubcommand();
+      const playerAction=button&&['yes','pass'].includes(sub);
+      if(!playerAction&&!permitted(i,cfg))throw Error('Hanya Storyteller yang boleh melakukan ini.');
+      if(playerAction&&(i.user.bot||isStoryteller(i.member,cfg)))throw Error('Hanya pemain yang memiliki hak suara.');
+      if(cfg.phase!=='day')throw Error('Voting hanya tersedia pada fase Day.');
+      const day=structuredClone(cfg.voting??newVotingDay());
+      const night=structuredClone(cfg.firstNight??freshNight());
+      const persist=()=>store.set(i.guildId,{...cfg,voting:day,firstNight:night});
+      if(button&&(!day.active||parts[2]!==day.active.id||i.message.id!==day.active.messageId))throw Error('Voting ini sudah tidak aktif.');
+      if(sub==='nominate'){
+        const b=openBallot(day,night,i.options.getUser('nominator',true).id,i.options.getUser('nominee',true).id);
+        if(b.eligible.includes(i.user.id)||b.nominator===i.user.id||b.nominee===i.user.id)throw Error('Storyteller tidak boleh ikut roster pemain.');
+        const channel=i.channel;
+        if(!channel?.isTextBased()||!channel.send)throw Error('Gunakan command di channel teks yang dapat dilihat semua pemain.');
+        const message=await channel.send({content:ballotText(b,day),components:ballotComponents(b),allowedMentions:{parse:[]}});
+        b.channelId=channel.id;b.messageId=message.id;day.active=b;
+        try{persist();}catch(err){await message.edit({content:'Voting gagal dibuat.',components:[]}).catch(()=>{});throw err;}
+        return 'Voting dibuka. Pemain dapat memilih pada pesan publik.';
+      }
+      if(sub==='result')return '**Hasil nominasi hari ini**\n'+(day.history.map(b=>'<@'+b.nominee+'>: '+b.total+' / '+b.threshold+' suara').join('\n')||'Belum ada voting selesai.')+'\n'+resultText(day)+(day.active?'\nMasih ada voting aktif.':'');
+      if(sub==='end'){
+        if(day.active)throw Error('Tutup voting aktif dahulu.');
+        if(day.ended)throw Error('Nominasi hari ini sudah ditutup.');
+        day.ended=true;persist();
+        await i.channel.send({content:'**Nominasi hari ini ditutup.**\n'+resultText(day)+'\nStoryteller akan mengonfirmasi eksekusi; tidak ada perubahan status mati otomatis.',allowedMentions:{parse:[]}});
+        return 'Nominasi ditutup. Konfirmasi hasil eksekusi secara manual.';
+      }
+      const b=day.active;if(!b)throw Error('Tidak ada voting aktif.');
+      let status='active', reply='Tampilan diperbarui.';
+      if(sub==='yes'||sub==='pass'){
+        castVote(b,i.user.id,sub);persist();reply='Suara kamu: '+sub.toUpperCase()+'.';
+      }else if(sub==='adjust'){
+        castVote(b,i.options.getUser('player',true).id,i.options.getString('choice',true));persist();reply='Suara dikoreksi.';
+      }else if(sub==='close'){
+        closeBallot(day,night);persist();status='closed';reply='Voting dikunci. '+resultText(day);
+      }else if(sub==='cancel'){
+        day.active=null;persist();status='cancelled';reply='Voting dibatalkan.';
+      }else if(sub!=='refresh')throw Error('Aksi voting tidak dikenal.');
+      try{await updateBallotMessage(i,b,day,status);}catch(err){
+        console.error('[ballot display]',errorLabel(err));
+        reply+=' Pesan publik gagal diperbarui. '+(status==='active'?'Gunakan /ballot refresh.':'Voting tetap sudah ditutup; cek /ballot result.');
+      }
+      return reply;
+    }));
+    await i.editReply({content:response,allowedMentions:{parse:[]}});
+  }catch(err){await i.editReply({content:'Gagal: '+errorLabel(err).slice(0,1200),allowedMentions:{parse:[]}});}
+}
 client.once(Events.ClientReady,async c=>{
   try {
     const guild=await c.guilds.fetch(guildId);
@@ -358,6 +447,7 @@ client.once(Events.ClientReady,async c=>{
 });
 client.on(Events.InteractionCreate,async i=>{
   if(!i.inGuild() || i.guildId!==guildId || (!i.isChatInputCommand() && !(i.isButton()&&i.customId.startsWith('mk:'))))return;
+  if((i.isButton()&&i.customId.startsWith('mk:ballot:'))||(i.isChatInputCommand()&&i.commandName==='ballot'))return handleBallot(i);
   const name=i.isButton()?i.customId.slice(3):i.commandName;
   const cfg=store.get(i.guildId);
   if(name==='setup'?!i.memberPermissions?.has(P.ManageGuild):!permitted(i,cfg)){
