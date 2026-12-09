@@ -45,3 +45,19 @@ Only use one running bot instance per guild. Keep storage private. Long-running 
 
 ## Docker (optional)
 Build with `docker build -t malvidra-clocktower .` and run with `docker run -d --restart unless-stopped --env-file .env -e DATA_FILE=/data/towns.json -v clocktower-observer-data:/data malvidra-clocktower`. Docker or another persistent host must stay online for commands and timers to work.
+
+## First Night — private role DMs
+
+This is an optional Storyteller workflow; nothing is sent automatically by /night.
+Only the configured Storyteller role or server managers can access these commands.
+All command responses are ephemeral; actual role DMs go directly to the designated player.
+Use original, manually supplied role text and information from your own game materials.
+
+1. For a new game run /firstnight reset confirm:True. This clears only First Night data (not the voice channel configuration). Previously delivered DMs cannot be recalled.
+2. Run /firstnight assign once per player. Enter their **perceived** role, actual team (Good, Minion, Demon, Other), and the explanation/private info they should receive. Reassigning replaces an entry before delivery starts.
+3. For an automatic secret draw, mark only eligible Good players: Drunk for those whose perceived role can be used for Drunk, Red Herring for eligible targets, Both if eligible for both, Neither otherwise. /firstnight draw drunk:True red-herring:True selects uniformly among valid combinations; distinct:True prevents overlap. Set either flag False to omit that marker. Changing the roster clears the previous draw. Use /firstnight info player:<user> text:<updated info> if you need to update a clue after the draw without clearing the markers. Secret results appear in the Storyteller-only preview and are never inserted into player DMs. Storyteller must adjust actual game state and any role-specific information manually; this bot does not resolve abilities or game-specific exceptions.
+4. Optionally run /firstnight configure evil-call:True bluffs:<your chosen bluff names>. Automatic Evil Call is opt-in, requires exactly one Demon and at least one Minion, sends each Minion the Demon and other Minions, and sends the Demon the Minion identities plus optional bluffs. It does not expose other players' role names. For special setups disable automatic Evil Call and supply customized info individually.
+5. Run /firstnight preview to review roster, hidden markers and pending recipients; /firstnight inspect player:<user> shows that player's exact DM. Run /night and wait until fully successful. Click Send First Night DMs from the private preview (valid for five minutes; only its Storyteller can confirm).
+6. Failed DMs are reported privately. Ask those players to enable DMs from the server, then preview again and click Retry pending DMs. Successfully recorded deliveries are skipped. The roster is frozen after the first send attempt; reset only when starting a new game. A crash between sending and saving can leave delivery uncertain; check with the recipient before retrying.
+
+The roster, hidden markers, DM plan, and delivery status are stored in the local DATA_FILE alongside town configuration. Keep this file private; it is ignored by git. Back it up securely if needed; reset First Night after each game. The implementation does not automatically assign base roles or modify any external game/grimoire.

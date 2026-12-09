@@ -1,6 +1,8 @@
 import { Client, GatewayIntentBits, Events, SlashCommandBuilder, ChannelType,
   PermissionFlagsBits as P, OverwriteType, MessageFlags, ActionRowBuilder,
   ButtonBuilder, ButtonStyle, DiscordAPIError } from 'discord.js';
+import { randomUUID } from 'node:crypto';
+import { freshNight, editable, assign, drawHidden, buildPlan, deliver } from './first-night.js';
 import { openStore, partitionMembers, eachSafe, serialByGuild } from './core.js';
 
 const {DISCORD_TOKEN:token, DISCORD_GUILD_ID:guildId}=process.env;
@@ -8,6 +10,7 @@ if (!token || !guildId) throw new Error('Isi DISCORD_TOKEN dan DISCORD_GUILD_ID 
 const store=openStore(process.env.DATA_FILE || './data/towns.json');
 const lock=serialByGuild();
 const timers=new Map();
+const nightPreviews=new Map();
 const client=new Client({intents:[GatewayIntentBits.Guilds,GatewayIntentBits.GuildVoiceStates]});
 const command=(name,description)=>new SlashCommandBuilder().setName(name).setDescription(description);
 const commands=[
@@ -23,7 +26,33 @@ const commands=[
   command('timer','Mulai timer diskusi dan kumpulkan pemain setelah selesai')
     .addIntegerOption(o=>o.setName('minutes').setDescription('Durasi menit').setRequired(true).setMinValue(1).setMaxValue(30)),
   command('stoptimer','Batalkan timer diskusi'),
-  command('status','Cek konfigurasi, voice channel, dan timer')
+  command('status','Cek konfigurasi, voice channel, dan timer'),
+  command('firstnight','Persiapkan dan kirim informasi First Night privat')
+    .addSubcommand(c=>c.setName('assign').setDescription('Assign role yang akan dilihat pemain')
+      .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true))
+      .addStringOption(o=>o.setName('role').setDescription('Role yang dipercaya pemain').setRequired(true).setMaxLength(80))
+      .addStringOption(o=>o.setName('team').setDescription('Tim aktual untuk Evil Call').setRequired(true).addChoices(
+        {name:'Good',value:'good'},{name:'Minion',value:'minion'},{name:'Demon',value:'demon'},{name:'Other',value:'other'}))
+      .addStringOption(o=>o.setName('info').setDescription('Penjelasan role dan informasi privat (teks yang pemain boleh tahu)').setRequired(true).setMaxLength(1000))
+      .addStringOption(o=>o.setName('eligible').setDescription('Kelayakan kandidat penanda rahasia').addChoices(
+        {name:'Neither',value:'neither'},{name:'Drunk',value:'drunk'},{name:'Red Herring',value:'red-herring'},{name:'Both',value:'both'})))
+    .addSubcommand(c=>c.setName('info').setDescription('Edit info privat tanpa mengubah hasil randomizer')
+      .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true))
+      .addStringOption(o=>o.setName('text').setDescription('Penjelasan dan informasi yang pemain boleh tahu').setRequired(true).setMaxLength(1000)))
+    .addSubcommand(c=>c.setName('remove').setDescription('Hapus assignment sebelum pengiriman')
+      .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true)))
+    .addSubcommand(c=>c.setName('configure').setDescription('Atur Evil Call otomatis dan bluff untuk Demon')
+      .addBooleanOption(o=>o.setName('evil-call').setDescription('Bagikan identitas tim Evil otomatis?').setRequired(true))
+      .addStringOption(o=>o.setName('bluffs').setDescription('Bluff yang boleh diketahui Demon').setMaxLength(200)))
+    .addSubcommand(c=>c.setName('draw').setDescription('Randomize penanda rahasia dari kandidat yang eligible')
+      .addBooleanOption(o=>o.setName('drunk').setDescription('Pilih Drunk?').setRequired(true))
+      .addBooleanOption(o=>o.setName('red-herring').setDescription('Pilih Red Herring?').setRequired(true))
+      .addBooleanOption(o=>o.setName('distinct').setDescription('Pastikan kedua penanda jatuh pada orang berbeda?')))
+    .addSubcommand(c=>c.setName('inspect').setDescription('Lihat persis DM untuk satu pemain')
+      .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true)))
+    .addSubcommand(c=>c.setName('preview').setDescription('Review roster dan konfirmasi pengiriman / retry'))
+    .addSubcommand(c=>c.setName('reset').setDescription('Bersihkan data First Night untuk game baru')
+      .addBooleanOption(o=>o.setName('confirm').setDescription('Hapus semua assignment dan status kirim?').setRequired(true)))
 ].map(x=>x.toJSON());
 
 function permitted(i,cfg) {
@@ -131,6 +160,94 @@ async function transition(guild,cfg,controller,mode) {
   return {summary:mode.toUpperCase()+': '+result.ok.length+' berhasil, '+result.failed.length+' gagal. (Pemain target '+targets.length+')',
     details:result.failed.map(f=>f.item.member.displayName+': '+errorLabel(f.error)).join('\n').slice(0,1400)};
 }
+async function firstNight(i,cfg,name) {
+  const guild=i.guild;
+  // Clone before editing so failed validation does not mutate the stored state.
+  const night=structuredClone(cfg.firstNight ?? freshNight());
+  const persist=()=>store.set(guild.id,{...cfg,firstNight:night});
+  const mentions={parse:[]};
+  const sub=name==='firstnight'?i.options.getSubcommand():'send';
+  if(sub==='assign'){
+    editable(night);
+    const user=i.options.getUser('player',true);
+    const member=await guild.members.fetch(user.id);
+    if(user.bot || user.id===i.user.id || isStoryteller(member,cfg)) throw new Error('Pilih pemain, bukan bot atau Storyteller.');
+    assign(night,user.id,{role:i.options.getString('role',true),team:i.options.getString('team',true),
+      info:i.options.getString('info',true),eligible:i.options.getString('eligible')??'neither'});
+    persist();nightPreviews.delete(guild.id);
+    return 'Assignment tersimpan untuk <@'+user.id+'>. Draw sebelumnya direset; jalankan draw setelah roster final.';
+  }
+  if(sub==='info'){
+    editable(night);
+    const id=i.options.getUser('player',true).id;
+    const info=i.options.getString('text',true);
+    if(!night.entries[id])throw new Error('Pemain belum di-assign.');
+    if(!info.trim())throw new Error('Info tidak boleh kosong.');
+    night.entries[id].info=info;
+    persist();nightPreviews.delete(guild.id);return 'Info privat diperbarui; hasil randomizer tidak berubah.';
+  }
+  if(sub==='remove'){
+    editable(night);delete night.entries[i.options.getUser('player',true).id];night.hidden={};
+    persist();nightPreviews.delete(guild.id);return 'Assignment dihapus. Draw sebelumnya direset.';
+  }
+  if(sub==='configure'){
+    editable(night);night.evilCall=i.options.getBoolean('evil-call',true);night.bluffs=i.options.getString('bluffs')??'';
+    if(!night.evilCall && night.bluffs)throw new Error('Bluffs otomatis membutuhkan Evil Call aktif. Gunakan info individual untuk pengecualian.');
+    persist();nightPreviews.delete(guild.id);return 'Evil Call '+(night.evilCall?'aktif':'nonaktif')+'.';
+  }
+  if(sub==='draw'){
+    const h=drawHidden(night,{drunk:i.options.getBoolean('drunk',true),redHerring:i.options.getBoolean('red-herring',true),distinct:i.options.getBoolean('distinct')??false});
+    persist();nightPreviews.delete(guild.id);
+    return 'Hasil rahasia Storyteller:\nDrunk: '+(h.drunk?'<@'+h.drunk+'>':'—')+'\nRed Herring: '+(h.redHerring?'<@'+h.redHerring+'>':'—')+'\nTidak dimasukkan ke DM pemain.';
+  }
+  if(sub==='reset'){
+    if(!i.options.getBoolean('confirm',true))return 'Reset dibatalkan.';
+    delete cfg.firstNight;store.set(guild.id,cfg);nightPreviews.delete(guild.id);return 'Data First Night direset. DM lama tidak dapat ditarik kembali.';
+  }
+  if(sub==='inspect'){
+    const id=i.options.getUser('player',true).id;
+    const message=buildPlan(night).find(p=>p.id===id);
+    if(!message)throw new Error('Pemain belum di-assign.');
+    // The exact DM is returned privately, without adding text that could exceed 2000 chars.
+    return message.content;
+  }
+  if(sub==='preview'){
+    const plan=buildPlan(night);
+    const nonce=randomUUID();
+    nightPreviews.set(guild.id,{nonce,owner:i.user.id,session:night.id,expires:Date.now()+300_000});
+    const h=night.hidden;
+    const pending=plan.filter(p=>!night.sent[p.id]).length;
+    const rows=Object.entries(night.entries).map(([id,e])=>'<@'+id+'> — '+e.role+' ('+e.team+', '+e.eligible+') '+(night.sent[id]?'✅':'⏳'));
+    const heading='**First Night — Storyteller Only**\nPending: '+pending+' / '+plan.length+' | Evil Call: '+(night.evilCall?'ON':'OFF')+
+      '\nDrunk: '+(h.drunk?'<@'+h.drunk+'>':'—')+' | Red Herring: '+(h.redHerring?'<@'+h.redHerring+'>':'—')+
+      '\nGunakan /firstnight inspect untuk melihat DM persis. Konfirmasi hanya saat fase Night; berlaku 5 menit.';
+    const components=pending?[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('mk:fn-send:'+nonce).setLabel(night.plan?'Retry pending DMs':'Send First Night DMs').setStyle(ButtonStyle.Danger))]:[];
+    await i.editReply({content:heading,components,allowedMentions:mentions});
+    let chunk='';
+    for(const row of rows){
+      if(chunk.length+row.length+1>1800){await i.followUp({content:chunk,flags:MessageFlags.Ephemeral,allowedMentions:mentions});chunk='';}
+      chunk+=row+'\n';
+    }
+    if(chunk)await i.followUp({content:chunk,flags:MessageFlags.Ephemeral,allowedMentions:mentions});
+    return null;
+  }
+  if(sub==='send'){
+    const preview=nightPreviews.get(guild.id);
+    if(!preview || preview.nonce!==name.slice('fn-send:'.length) || preview.owner!==i.user.id || preview.session!==night.id || Date.now()>preview.expires)
+      throw new Error('Konfirmasi sudah kedaluwarsa atau bukan milikmu. Jalankan /firstnight preview lagi.');
+    if(cfg.phase!=='night')throw new Error('Jalankan /night dan pastikan perpindahan sukses sebelum mengirim DM.');
+    nightPreviews.delete(guild.id);
+    night.plan=buildPlan(night);persist();
+    const result=await deliver(night,async(id,content)=>{
+      const member=await guild.members.fetch(id);
+      if(member.user.bot || id===i.user.id || isStoryteller(member,cfg))throw new Error('Bukan pemain.');
+      await member.send({content,allowedMentions:mentions});
+    },persist);
+    return 'DM berhasil: '+result.ok.length+' | Sudah terkirim sebelumnya: '+result.skipped.length+
+      ' | Gagal: '+result.failed.length+(result.failed.length?'\nGagal: '+result.failed.map(id=>'<@'+id+'>').join(', ')+'\nMinta pemain mengaktifkan DM server lalu /firstnight preview untuk retry.':'');
+  }
+  throw new Error('Subcommand First Night tidak dikenal.');
+}
 client.once(Events.ClientReady,async c=>{
   try {
     const guild=await c.guilds.fetch(guildId);
@@ -153,6 +270,7 @@ client.on(Events.InteractionCreate,async i=>{
       const cfg=store.get(i.guildId);
       if(name==='setup')return setup(i);
       await getTown(i.guild,cfg);
+      if(name==='firstnight' || name.startsWith('fn-send:')) return firstNight(i,cfg,name);
       if(name==='status') return 'Town Square: <#'+cfg.square+'>\nNight: <#'+cfg.nightCategory+'>\nPhase: '+cfg.phase+'\nCottage tercatat: '+Object.keys(cfg.cottages).length+'\nTimer: '+(timers.has(i.guildId)?'aktif':'tidak aktif');
       if(name==='stoptimer'){cancelTimer(i.guildId);return 'Timer dihentikan.';}
       if(name==='timer'){
@@ -176,8 +294,8 @@ client.on(Events.InteractionCreate,async i=>{
       }
       throw new Error('Command tidak dikenal.');
     });
-    await i.editReply({content:result,allowedMentions:{parse:[]}});
-  }catch(err){console.error('[command]',name,errorLabel(err));await i.editReply({content:'Gagal: '+errorLabel(err).slice(0,1600),allowedMentions:{parse:[]}});}
+    if(result!==null)await i.editReply({content:result,allowedMentions:{parse:[]}});
+  }catch(err){const secret=name==='firstnight'||name.startsWith('fn-send:');const details=secret && err instanceof DiscordAPIError?'Discord API operation failed.':errorLabel(err);console.error('[command]',secret?'firstnight':name,secret?'Failed':details);await i.editReply({content:'Gagal: '+details.slice(0,1600),allowedMentions:{parse:[]}});}
 });
 client.on(Events.Error,e=>console.error('Gateway:',errorLabel(e)));
 client.login(token).catch(e=>{console.error('Login gagal:',errorLabel(e));process.exitCode=1;});
