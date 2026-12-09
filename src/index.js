@@ -3,6 +3,7 @@ import { Client, GatewayIntentBits, Events, SlashCommandBuilder, ChannelType,
   ButtonBuilder, ButtonStyle, DiscordAPIError } from 'discord.js';
 import { randomUUID } from 'node:crypto';
 import { freshNight, editable, assign, drawHidden, buildPlan, deliver } from './first-night.js';
+import { detectPlayers, recommend, formatSuggestion } from './setup-advisor.js';
 import { roles, roleChoices, findRole, catalogEntry } from './catalog.js';
 import { effects, noteRecord, setCondition, addNote, removeNote, playerMarkers } from './story-notes.js';
 import { openStore, partitionMembers, eachSafe, serialByGuild } from './core.js';
@@ -29,6 +30,10 @@ const commands=[
     .addIntegerOption(o=>o.setName('minutes').setDescription('Durasi menit').setRequired(true).setMinValue(1).setMaxValue(30)),
   command('stoptimer','Batalkan timer diskusi'),
   command('status','Cek konfigurasi, voice channel, dan timer'),
+  command('suggest','Deteksi pemain Daytime dan rekomendasikan role secara privat')
+    .addStringOption(o=>o.setName('difficulty').setDescription('Target gaya dan kesulitan setup').addChoices(
+      {name:'Easy / Beginner',value:'easy'},{name:'Balanced',value:'balanced'},{name:'Hard / Experienced',value:'hard'}))
+    .addBooleanOption(o=>o.setName('baron').setDescription('Sertakan Baron (ubah 2 Townsfolk menjadi Outsider)')),
   command('firstnight','Persiapkan dan kirim informasi First Night privat')
     .addSubcommand(c=>c.setName('pick').setDescription('Pilih role dari katalog Trouble Brewing')
       .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true))
@@ -55,7 +60,9 @@ const commands=[
     .addSubcommand(c=>c.setName('draw').setDescription('Randomize penanda rahasia dari kandidat yang eligible')
       .addBooleanOption(o=>o.setName('drunk').setDescription('Pilih Drunk?').setRequired(true))
       .addBooleanOption(o=>o.setName('red-herring').setDescription('Pilih Red Herring?').setRequired(true))
-      .addBooleanOption(o=>o.setName('distinct').setDescription('Pastikan kedua penanda jatuh pada orang berbeda?')))
+      .addBooleanOption(o=>o.setName('distinct').setDescription('Pastikan kedua penanda jatuh pada orang berbeda?'))
+      .addStringOption(o=>o.setName('drunk-mode').setDescription('Default permanen Malvidra; Outsider untuk aturan standar').addChoices(
+        {name:'Permanent condition (Malvidra)',value:'condition'},{name:'Actual Outsider (standard)',value:'outsider'})))
     .addSubcommand(c=>c.setName('inspect').setDescription('Lihat persis DM untuk satu pemain')
       .addUserOption(o=>o.setName('player').setDescription('Pemain').setRequired(true)))
     .addSubcommand(c=>c.setName('preview').setDescription('Review roster dan konfirmasi pengiriman / retry'))
@@ -228,9 +235,9 @@ async function storyNotes(i,cfg){
   const record=noteRecord(night,id);
   if(sub==='player'){
     const e=night.entries[id];const markers=playerMarkers(night,id);
-    return privateChunks(i,['**Catatan privat <@'+id+'>**','Role terlihat: '+e.role,'Role aktual awal: '+(night.hidden?.drunk===id?'Drunk':e.role),
+    return privateChunks(i,['**Catatan privat <@'+id+'>**','Role terlihat: '+e.role,'Role aktual awal: '+(night.hidden?.drunk===id&&night.drunkMode!=='condition'?'Drunk':e.role),
       ...(e.roleText?[e.roleText]:[]),...(markers.length?['Marker: '+markers.join(', ')]:[]),
-      ...(night.hidden?.drunk===id?['Drunk karakter: perceived Townsfolk tidak memiliki kemampuan tersebut.']:[]),
+      ...(night.hidden?.drunk===id?[night.drunkMode==='condition'?'Drunk permanen: role asli tetap sama, kemampuan tidak aktif.':'Drunk karakter: perceived Townsfolk tidak memiliki kemampuan tersebut.']:[]),
       ...(night.hidden?.redHerring===id?[effects['red-herring'].text]:[]),
       '**Status**',...Object.entries(record.conditions).map(([k,v])=>'• '+(effects[k]?.name??k)+(v.source?' | sumber: '+v.source:'')+(v.until?' | sampai: '+v.until:'')+' — '+(effects[k]?.text??'')),
       '**Catatan**',...record.notes.map((n,k)=>(k+1)+'. '+n)]);
@@ -289,9 +296,9 @@ async function firstNight(i,cfg,name) {
     persist();nightPreviews.delete(guild.id);return 'Evil Call '+(night.evilCall?'aktif':'nonaktif')+'.';
   }
   if(sub==='draw'){
-    const h=drawHidden(night,{drunk:i.options.getBoolean('drunk',true),redHerring:i.options.getBoolean('red-herring',true),distinct:i.options.getBoolean('distinct')??false});
+    const h=drawHidden(night,{drunk:i.options.getBoolean('drunk',true),redHerring:i.options.getBoolean('red-herring',true),distinct:i.options.getBoolean('distinct')??false,drunkMode:i.options.getString('drunk-mode')??'condition'});
     persist();nightPreviews.delete(guild.id);
-    return 'Hasil rahasia Storyteller:\nDrunk: '+(h.drunk?'<@'+h.drunk+'>':'—')+'\nRed Herring: '+(h.redHerring?'<@'+h.redHerring+'>':'—')+'\nTidak dimasukkan ke DM pemain.';
+    return 'Hasil rahasia Storyteller:\nDrunk ('+(night.drunkMode==='condition'?'permanen':'Outsider')+'): '+(h.drunk?'<@'+h.drunk+'>':'—')+'\nRed Herring: '+(h.redHerring?'<@'+h.redHerring+'>':'—')+'\nTidak dimasukkan ke DM pemain.';
   }
   if(sub==='reset'){
     if(!i.options.getBoolean('confirm',true))return 'Reset dibatalkan.';
@@ -312,7 +319,7 @@ async function firstNight(i,cfg,name) {
     const pending=plan.filter(p=>!night.sent[p.id]).length;
     const rows=Object.entries(night.entries).map(([id,e])=>'<@'+id+'> — '+e.role+' ('+e.team+', '+e.eligible+') '+(night.sent[id]?'✅':'⏳'));
     const heading='**First Night — Storyteller Only**\nPending: '+pending+' / '+plan.length+' | Evil Call: '+(night.evilCall?'ON':'OFF')+
-      '\nDrunk: '+(h.drunk?'<@'+h.drunk+'>':'—')+' | Red Herring: '+(h.redHerring?'<@'+h.redHerring+'>':'—')+
+      '\nDrunk ('+(night.drunkMode==='condition'?'permanen':'Outsider')+'): '+(h.drunk?'<@'+h.drunk+'>':'—')+' | Red Herring: '+(h.redHerring?'<@'+h.redHerring+'>':'—')+
       '\nGunakan /firstnight inspect untuk melihat DM persis. Konfirmasi hanya saat fase Night; berlaku 5 menit.';
     const components=pending?[new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('mk:fn-send:'+nonce).setLabel(night.plan?'Retry pending DMs':'Send First Night DMs').setStyle(ButtonStyle.Danger))]:[];
     await i.editReply({content:heading,components,allowedMentions:mentions});
@@ -364,6 +371,12 @@ client.on(Events.InteractionCreate,async i=>{
       if(name==='setup')return setup(i);
       if(name==='roles')return roleReference(i);
       await getTown(i.guild,cfg);
+      if(name==='suggest'){
+        const players=await detectPlayers([...i.guild.voiceStates.cache.values()],cfg,i.user.id,m=>isStoryteller(m,cfg),id=>i.guild.members.fetch(id));
+        if(players.length<5||players.length>15)return 'Pemain Daytime terdeteksi: '+players.length+' (bot dan Storyteller dikecualikan). Advisor mendukung 5–15 pemain. '+players.slice(0,20).map(id=>'<@'+id+'>').join(', ')+(players.length>20?' …':'');
+        const options={difficulty:i.options.getString('difficulty')??'balanced',baron:i.options.getBoolean('baron')??false};
+        return formatSuggestion(players,options,recommend(players.length,options));
+      }
       if(name==='notes')return storyNotes(i,cfg);
       if(name==='firstnight' || name.startsWith('fn-send:')) return firstNight(i,cfg,name);
       if(name==='status') return 'Town Square: <#'+cfg.square+'>\nNight: <#'+cfg.nightCategory+'>\nPhase: '+cfg.phase+'\nCottage tercatat: '+Object.keys(cfg.cottages).length+'\nTimer: '+(timers.has(i.guildId)?'aktif':'tidak aktif');
@@ -390,7 +403,7 @@ client.on(Events.InteractionCreate,async i=>{
       throw new Error('Command tidak dikenal.');
     });
     if(result!==null)await i.editReply({content:result,allowedMentions:{parse:[]}});
-  }catch(err){const secret=name==='firstnight'||name==='notes'||name.startsWith('fn-send:');const details=secret && err instanceof DiscordAPIError?'Discord API operation failed.':errorLabel(err);console.error('[command]',secret?'firstnight':name,secret?'Failed':details);await i.editReply({content:'Gagal: '+details.slice(0,1600),allowedMentions:{parse:[]}});}
+  }catch(err){const secret=name==='suggest'||name==='firstnight'||name==='notes'||name.startsWith('fn-send:');const details=secret && err instanceof DiscordAPIError?'Discord API operation failed.':errorLabel(err);console.error('[command]',secret?'firstnight':name,secret?'Failed':details);await i.editReply({content:'Gagal: '+details.slice(0,1600),allowedMentions:{parse:[]}});}
 });
 client.on(Events.Error,e=>console.error('Gateway:',errorLabel(e)));
 client.login(token).catch(e=>{console.error('Login gagal:',errorLabel(e));process.exitCode=1;});

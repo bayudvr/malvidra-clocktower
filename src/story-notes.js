@@ -33,7 +33,7 @@ export function removeNote(night,id,index){
 }
 export function playerMarkers(night,id){
   const markers=[];
-  if(night.hidden?.drunk===id)markers.push('Drunk (karakter asli, rahasia)');
+  if(night.hidden?.drunk===id)markers.push(night.drunkMode==='condition'?'Drunk permanen (Malvidra, rahasia)':'Drunk (karakter asli, rahasia)');
   if(night.hidden?.redHerring===id)markers.push('Red Herring (hasil draw)');
   return markers;
 }

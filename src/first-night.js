@@ -18,7 +18,7 @@ export function assign(night, id, entry) {
   night.hidden = {};
 }
 
-export function drawHidden(night, {drunk, redHerring, distinct = false}, pick = randomInt) {
+export function drawHidden(night, {drunk, redHerring, distinct = false, drunkMode = 'outsider'}, pick = randomInt) {
   editable(night);
   const candidates = type => Object.entries(night.entries)
     .filter(([,e]) => e.team === 'good' && (e.eligible === type || e.eligible === 'both'))
@@ -27,7 +27,9 @@ export function drawHidden(night, {drunk, redHerring, distinct = false}, pick = 
   const r = redHerring ? candidates('red-herring') : [null];
   const pairs = d.flatMap(a => r.filter(b => !distinct || !a || !b || a !== b).map(b => [a,b]));
   if (!pairs.length) throw new Error('Kandidat tidak cukup untuk draw ini. Cek eligibility atau nonaktifkan distinct.');
+  if(!['condition','outsider'].includes(drunkMode))throw Error('Mode Drunk tidak dikenal.');
   const [a,b] = pairs[pick(pairs.length)];
+  night.drunkMode=drunkMode;
   night.hidden = {drunk:a, redHerring:b};
   return night.hidden;
 }

@@ -71,6 +71,13 @@ The built-in reference covers Trouble Brewing (22 roles). It uses original Indon
 - /notes overview or the Notes button on /panel displays the secret roster, markers and status. /notes player shows a single player's actual starting role, perceived role, marker, active status with effect explanation, and free-text notes.
 - /notes status player:<user> condition:Poisoned active:True source:Poisoner until:Next dusk records a condition and its source/expiry reminder. Set active:False to clear. Expiry and game-specific effects are managed manually by the Storyteller; this is bookkeeping, not an automatic ability resolver.
 - /notes add player:<user> text:<note> saves a private note; /notes remove removes a numbered note. /notes effects explains available conditions.
-- The role Drunk (a hidden Outsider) is distinct from a temporary drunk condition. The secret draw marker is automatically shown in notes, never in DMs. Notes remain editable after First Night delivery and are cleared when /firstnight reset starts a new game.
+- The default /firstnight draw mode is the Malvidra permanent drunk condition (the perceived Townsfolk remains their actual character). Use drunk-mode:Outsider for the standard hidden Outsider; this requires accounting for that Outsider in the setup. A drunk condition is distinct from the hidden Outsider. The secret draw marker is automatically shown in notes, never in DMs. Notes remain editable after First Night delivery and are cleared when /firstnight reset starts a new game.
 
 Reference pages: https://wiki.bloodontheclocktower.com/Trouble_Brewing and https://wiki.bloodontheclocktower.com/States
+
+### Setup Advisor
+
+- Gather players in Town Square or another voice channel within the configured Daytime category. Run /suggest before /night. It counts connected humans, excluding other bots, the command invoker and members with the configured Storyteller role.
+- Set difficulty to Easy, Balanced (default), or Hard; optionally baron:True. The advisor proposes a Trouble Brewing lineup for 5–15 players, not an automatic assignment. It gives role counts, information mix, suggested Drunk candidates, a Red Herring reminder, recommended Evil Call and bluffs. The recommendation is private. Run again for alternatives.
+- Malvidra house rules: one permanent drunk condition, no additional Drunk Outsider, and one Good Red Herring even without Fortune Teller (no mechanical effect without it). Baron setups requiring four Outsiders cannot be recommended under these house rules. Evil Call/bluffs are suggested from seven players onward; configure them manually before sending.
+- Difficulty is a heuristic, not a guarantee of game balance. Use /firstnight pick to assign roles, optionally override eligibility to follow the suggested Drunk candidates, then /firstnight draw and review before DM.
