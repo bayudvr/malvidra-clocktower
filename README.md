@@ -61,3 +61,16 @@ Use original, manually supplied role text and information from your own game mat
 6. Failed DMs are reported privately. Ask those players to enable DMs from the server, then preview again and click Retry pending DMs. Successfully recorded deliveries are skipped. The roster is frozen after the first send attempt; reset only when starting a new game. A crash between sending and saving can leave delivery uncertain; check with the recipient before retrying.
 
 The roster, hidden markers, DM plan, and delivery status are stored in the local DATA_FILE alongside town configuration. Keep this file private; it is ignored by git. Back it up securely if needed; reset First Night after each game. The implementation does not automatically assign base roles or modify any external game/grimoire.
+
+## Role reference and Storyteller notes
+
+The built-in reference covers Trouble Brewing (22 roles). It uses original Indonesian summaries of public game mechanics with links to each official wiki page, not copied game artwork or official ability text. Always consult the linked official rules for edge cases. Other scripts can still use /firstnight assign with your own text.
+
+- /roles list and /roles show role:<role> give private quick references.
+- /firstnight pick player:<user> role:<role> optionally info:<private clue> automatically includes the role summary and wiki link in that player's DM. Drunk is not a selectable DM role: choose a perceived Townsfolk, then use draw. Default candidate eligibility: Townsfolk both, Outsider Red Herring only, Evil neither; override if needed. /firstnight info edits only the extra clue for a picked role (use "-" to clear it), without losing its summary or drawing again.
+- /notes overview or the Notes button on /panel displays the secret roster, markers and status. /notes player shows a single player's actual starting role, perceived role, marker, active status with effect explanation, and free-text notes.
+- /notes status player:<user> condition:Poisoned active:True source:Poisoner until:Next dusk records a condition and its source/expiry reminder. Set active:False to clear. Expiry and game-specific effects are managed manually by the Storyteller; this is bookkeeping, not an automatic ability resolver.
+- /notes add player:<user> text:<note> saves a private note; /notes remove removes a numbered note. /notes effects explains available conditions.
+- The role Drunk (a hidden Outsider) is distinct from a temporary drunk condition. The secret draw marker is automatically shown in notes, never in DMs. Notes remain editable after First Night delivery and are cleared when /firstnight reset starts a new game.
+
+Reference pages: https://wiki.bloodontheclocktower.com/Trouble_Brewing and https://wiki.bloodontheclocktower.com/States

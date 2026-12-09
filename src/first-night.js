@@ -11,7 +11,7 @@ export function editable(night) {
 export function assign(night, id, entry) {
   editable(night);
   if (!night.entries[id] && Object.keys(night.entries).length >= 30) throw new Error('Maksimal 30 pemain.');
-  if (!entry.role.trim() || !entry.info.trim()) throw new Error('Role dan penjelasan tidak boleh kosong.');
+  if (!entry.role.trim() || !(entry.roleText || entry.info || '').trim()) throw new Error('Role dan penjelasan tidak boleh kosong.');
   if (entry.team !== 'good' && entry.eligible !== 'neither') throw new Error('Kandidat Drunk/Red Herring harus bertim Good.');
   night.entries[id] = entry;
   // Changing the roster requires a fresh, explicit draw.
@@ -40,7 +40,7 @@ export function buildPlan(night) {
   const minions = entries.filter(([,e]) => e.team === 'minion');
   if (night.evilCall && (demons.length !== 1 || !minions.length)) throw new Error('Evil Call otomatis memerlukan 1 Demon dan minimal 1 Minion. Untuk pengecualian, matikan Evil Call dan isi info individual.');
   return entries.map(([id,e]) => {
-    const lines = ['**First Night — Private Information**', 'Role: ' + e.role, '', e.info];
+    const lines = ['**First Night — Private Information**', 'Role: ' + e.role, '', ...(e.roleText ? [e.roleText] : []), ...(e.info ? [e.info] : [])];
     if (night.evilCall && e.team === 'minion') {
       lines.push('', '**Evil Call**', 'Demon: <@' + demons[0][0] + '>', 'Other Minions: ' + (minions.filter(([x]) => x !== id).map(([x]) => '<@' + x + '>').join(', ') || 'None'));
     }
