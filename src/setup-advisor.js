@@ -1,6 +1,6 @@
 import {randomInt} from 'node:crypto';
 import {roles,findRole} from './catalog.js';
-import {partitionMembers} from './core.js';
+import {partitionMembers,snapshotVoiceMembers} from './core.js';
 
 const start=new Set(['washerwoman','librarian','investigator','chef']);
 const recurring=new Set(['empath','fortune-teller','undertaker']);
@@ -19,13 +19,7 @@ export function composition(players,baron=false){
   return {townsfolk:players-minion-1-outsider-(baron?2:0),outsider:outsider+(baron?2:0),minion,demon:1};
 }
 export async function detectPlayers(states,cfg,controller,isStoryteller,fetchMember){
-  // Use the same Daytime scope as /night. Resolve missing member cache entries
-  // individually rather than miscounting invisible or non-human players.
-  const scoped=states.filter(s=>s.channelId&&s.channel?.type===2&&s.channel.parentId===cfg.dayCategory);
-  const snapshot=await Promise.all(scoped.map(async s=>({
-    id:s.id,channelId:s.channelId,channel:s.channel,member:s.member??await fetchMember(s.id)
-  })));
-  if(snapshot.some(s=>!s.member?.user))throw Error('Ada member voice yang belum dapat diverifikasi. Coba lagi.');
+  const snapshot=await snapshotVoiceMembers(states,cfg,'night',fetchMember);
   return partitionMembers(snapshot,cfg,controller,isStoryteller,'night').map(s=>s.id);
 }
 function rankedPick(items,score,pick,spread=4){

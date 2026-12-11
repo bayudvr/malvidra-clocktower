@@ -17,17 +17,40 @@ export function openStore(file) {
   };
 }
 
+// Discord participation role is independent of secret game roles.
+export function isParticipant(member,id,config,controller,isStoryteller){
+  return Boolean(member?.user && !member.user.bot && id!==controller && !isStoryteller(member) &&
+    (!config.playerRole || member.roles?.cache?.has(config.playerRole)));
+}
+export function validatePlayerRole(roleId,guildId,storytellerRole){
+  if(!roleId||roleId===guildId)throw Error('Pilih role khusus Player, bukan @everyone.');
+  if(roleId===storytellerRole)throw Error('Role Player harus berbeda dari role Storyteller.');
+}
+export function inVoiceScope(s,config,mode){
+  if(!s.channelId)return false;
+  const inDay=s.channel?.parentId===config.dayCategory&&s.channel?.type===2;
+  return mode==='night'?inDay:
+    (inDay||(mode==='day'&&Object.values(config.cottages||{}).includes(s.channelId)))&&s.channelId!==config.square;
+}
+export async function snapshotVoiceMembers(states,config,mode,fetchMember){
+  const unique=new Map();
+  for(const s of states.filter(s=>inVoiceScope(s,config,mode))){
+    if(!unique.has(s.id))unique.set(s.id,s);
+  }
+  const snapshot=await Promise.all([...unique.values()].map(async s=>({
+    id:s.id,channelId:s.channelId,channel:s.channel,
+    member:config.playerRole||!s.member?await fetchMember(s.id):s.member
+  })));
+  if(snapshot.some(s=>!s.member?.user))throw Error('Ada member voice yang belum dapat diverifikasi. Coba lagi.');
+  return snapshot;
+}
 export function partitionMembers(states, config, controller, isStoryteller, mode) {
-  const cottages = new Set(Object.values(config.cottages || {}));
   const seen = new Set();
   return states.filter(s => {
-    if (!s.member || s.member.user.bot || !s.channelId || seen.has(s.id)) return false;
+    if (!s.member?.user || s.member.user.bot || seen.has(s.id) || !inVoiceScope(s,config,mode)) return false;
     seen.add(s.id);
-    const inDay = s.channel?.parentId === config.dayCategory && s.channel?.type === 2;
-    const inNight = cottages.has(s.channelId);
-    if (mode === 'night') return inDay && s.id !== controller && !isStoryteller(s.member);
-    if (mode === 'vote') return inDay && s.channelId !== config.square;
-    return (inDay || inNight) && s.channelId !== config.square;
+    if (mode==='night'||config.playerRole) return isParticipant(s.member,s.id,config,controller,isStoryteller);
+    return true;
   }).sort((a,b) => a.id.localeCompare(b.id));
 }
 

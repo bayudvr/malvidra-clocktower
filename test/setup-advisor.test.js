@@ -60,3 +60,10 @@ test('permanent drunk keeps original role and marker private, without leaking to
   assert.match(playerMarkers(n,'1')[0],/permanen/);
   assert.doesNotMatch(buildPlan(n)[0].content,/Drunk|Red Herring/);
 });
+
+test('advisor ignores spectators and uses current participant role instead of stale cache',async()=>{
+  const member=has=>({user:{bot:false},roles:{cache:new Set(has?['player']:[])}});
+  const states=['1','2','3','4'].map(id=>({id,channelId:'sq',channel:{type:2,parentId:'day'},member:member(true)}));
+  const got=await detectPlayers(states,{dayCategory:'day',playerRole:'player'},'4',()=>false,async id=>member(id==='2'||id==='4'));
+  assert.deepEqual(got,['2']);
+});

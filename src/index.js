@@ -7,7 +7,7 @@ import { detectPlayers, recommend, formatSuggestion } from './setup-advisor.js';
 import { roles, roleChoices, findRole, catalogEntry } from './catalog.js';
 import { effects, noteRecord, setCondition, addNote, removeNote, playerMarkers } from './story-notes.js';
 import { newVotingDay, openBallot, castVote, closeBallot, tally, resultText, ballotText } from './ballot.js';
-import { openStore, partitionMembers, eachSafe, serialByGuild } from './core.js';
+import { openStore, partitionMembers, isParticipant, validatePlayerRole, snapshotVoiceMembers, eachSafe, serialByGuild } from './core.js';
 
 const {DISCORD_TOKEN:token, DISCORD_GUILD_ID:guildId}=process.env;
 if (!token || !guildId) throw new Error('Isi DISCORD_TOKEN dan DISCORD_GUILD_ID di .env.');
@@ -22,7 +22,10 @@ const commands=[
     .setDefaultMemberPermissions(P.ManageGuild)
     .addChannelOption(o=>o.setName('town-square').setDescription('Voice channel utama dalam kategori Daytime').addChannelTypes(ChannelType.GuildVoice).setRequired(true))
     .addRoleOption(o=>o.setName('storyteller').setDescription('Role Storyteller yang boleh mengontrol bot'))
-    .addChannelOption(o=>o.setName('night-category').setDescription('Kategori Night yang sudah ada (opsional)').addChannelTypes(ChannelType.GuildCategory)),
+    .addChannelOption(o=>o.setName('night-category').setDescription('Kategori Night yang sudah ada (opsional)').addChannelTypes(ChannelType.GuildCategory))
+    .addRoleOption(o=>o.setName('player-role').setDescription('Role Discord peserta; penonton tanpa role ini diabaikan')),
+  command('playerrole','Atur role Discord khusus peserta tanpa setup ulang')
+    .addRoleOption(o=>o.setName('role').setDescription('Role peserta, bukan Storyteller atau @everyone').setRequired(true)),
   command('panel','Buka panel kontrol Storyteller'),
   command('night','Pisahkan pemain ke cottage privat'),
   command('day','Kembalikan pemain ke Town Square'),
@@ -109,7 +112,7 @@ function permitted(i,cfg) {
   return i.memberPermissions?.has(P.ManageGuild) || (cfg?.storytellerRole && i.member?.roles?.cache?.has(cfg.storytellerRole));
 }
 function isStoryteller(member,cfg) {
-  return Boolean(cfg.storytellerRole && member.roles.cache.has(cfg.storytellerRole));
+  return Boolean(cfg.storytellerRole && member.roles?.cache?.has(cfg.storytellerRole));
 }
 function cancelTimer(id) {
   const timer=timers.get(id); if(timer) clearTimeout(timer.handle); timers.delete(id);
@@ -153,6 +156,8 @@ async function setup(i) {
   if(!square.parentId) throw new Error('Town Square harus berada di kategori Daytime.');
   const role=i.options.getRole('storyteller');
   if(role?.id===guild.id) throw new Error('Role @everyone tidak boleh menjadi Storyteller.');
+  const playerRole=i.options.getRole('player-role');
+  if(playerRole)validatePlayerRole(playerRole.id,guild.id,role?.id);
   const existing=i.options.getChannel('night-category');
   if(existing?.id===square.parentId) throw new Error('Kategori Night dan Day harus berbeda.');
   const me=await guild.members.fetchMe();
@@ -167,9 +172,17 @@ async function setup(i) {
       ...(role?[{id:role.id,type:OverwriteType.Role,allow:[P.ViewChannel,P.Connect,P.Speak]}]:[])
     ]
   });
-  const cfg={square:square.id,dayCategory:square.parentId,nightCategory:night.id,storytellerRole:role?.id??null,cottages:{},phase:'day'};
+  const cfg={square:square.id,dayCategory:square.parentId,nightCategory:night.id,storytellerRole:role?.id??null,playerRole:playerRole?.id??null,cottages:{},phase:'day'};
   store.set(guild.id,cfg);
-  return 'Town siap. Town Square: <#'+square.id+'>. Cottage akan dibuat otomatis saat /night. Gunakan /panel.';
+  return 'Town siap. Town Square: <#'+square.id+'>. Cottage akan dibuat otomatis saat /night. Gunakan /panel. '+(playerRole?'Filter peserta: <@&'+playerRole.id+'>.':'Opsional: /playerrole untuk mengecualikan penonton.');
+}
+async function configurePlayerRole(i,cfg){
+  if(!cfg)throw Error('Jalankan /setup dahulu.');
+  if(cfg.phase!=='day'||cfg.voting?.active)throw Error('Atur role peserta saat fase Day dan tidak ada voting aktif.');
+  const role=i.options.getRole('role',true);
+  validatePlayerRole(role.id,i.guildId,cfg.storytellerRole);
+  store.set(i.guildId,{...cfg,playerRole:role.id});
+  return 'Filter peserta aktif: <@&'+role.id+'>. Bot, Storyteller, dan penonton tanpa role ini tidak dihitung atau dipindahkan. Tidak perlu setup ulang.';
 }
 async function cottageFor(guild,cfg,state,controller) {
   let c=null;
@@ -191,17 +204,25 @@ async function cottageFor(guild,cfg,state,controller) {
   if(!c.permissionsFor(bot)?.has([P.ViewChannel,P.Connect,P.MoveMembers])) throw new Error('Bot tidak bisa mengakses cottage.');
   return c;
 }
+async function ensurePlayerRole(guild,cfg){
+  if(cfg.playerRole && !await guild.roles.fetch(cfg.playerRole,{force:true}))throw Error('Role peserta sudah tidak tersedia. Atur ulang melalui /playerrole.');
+}
 async function transition(guild,cfg,controller,mode) {
   const {square}=await getTown(guild,cfg);
+  if(mode==='night'||mode==='vote')await ensurePlayerRole(guild,cfg);
   if(mode!=='vote' && cfg.voting?.active)throw Error('Tutup atau batalkan voting aktif dahulu.');
   if(mode!=='vote') cancelTimer(guild.id);
-  const states=[...guild.voiceStates.cache.values()];
+  const states=await snapshotVoiceMembers([...guild.voiceStates.cache.values()],cfg,mode,id=>guild.members.fetch({user:id,force:true}));
   const targets=partitionMembers(states,cfg,controller,m=>isStoryteller(m,cfg),mode);
   if(mode==='night' && targets.length>30) throw new Error('Maksimal 30 pemain per transisi.');
   const bot=await guild.members.fetchMe();
   const result=await eachSafe(targets,async s=>{
     const latest=guild.voiceStates.cache.get(s.id);
     if(!latest?.channelId || latest.channelId!==s.channelId) throw new Error('Voice state berubah; coba ulang.');
+    if(cfg.playerRole){
+      const current=await guild.members.fetch({user:s.id,force:true});
+      if(!isParticipant(current,s.id,cfg,controller,m=>isStoryteller(m,cfg)))throw Error('Role peserta berubah; tidak dipindahkan.');
+    }
     if(!s.channel?.permissionsFor(bot)?.has(P.MoveMembers)) throw new Error('Bot tidak memiliki Move Members di channel asal.');
     const target=mode==='night'?await cottageFor(guild,cfg,s,controller):square;
     if(!target.permissionsFor(bot)?.has([P.ViewChannel,P.Connect,P.MoveMembers])) throw new Error('Permission bot tidak cukup di tujuan.');
@@ -285,8 +306,8 @@ async function firstNight(i,cfg,name) {
   if(sub==='assign'||sub==='pick'){
     editable(night);
     const user=i.options.getUser('player',true);
-    const member=await guild.members.fetch(user.id);
-    if(user.bot || user.id===i.user.id || isStoryteller(member,cfg)) throw new Error('Pilih pemain, bukan bot atau Storyteller.');
+    const member=await guild.members.fetch({user:user.id,force:!!cfg.playerRole});
+    if(!isParticipant(member,user.id,cfg,i.user.id,m=>isStoryteller(m,cfg))) throw new Error('Pilih pemain yang memenuhi filter role peserta, bukan bot atau Storyteller.');
     if(sub==='pick')assign(night,user.id,catalogEntry(i.options.getString('role',true),i.options.getString('info')??'',i.options.getString('eligible')));
     else assign(night,user.id,{role:i.options.getString('role',true),team:i.options.getString('team',true),
       info:i.options.getString('info',true),eligible:i.options.getString('eligible')??'neither'});
@@ -352,11 +373,17 @@ async function firstNight(i,cfg,name) {
     if(!preview || preview.nonce!==name.slice('fn-send:'.length) || preview.owner!==i.user.id || preview.session!==night.id || Date.now()>preview.expires)
       throw new Error('Konfirmasi sudah kedaluwarsa atau bukan milikmu. Jalankan /firstnight preview lagi.');
     if(cfg.phase!=='night')throw new Error('Jalankan /night dan pastikan perpindahan sukses sebelum mengirim DM.');
+    if(cfg.playerRole){
+      for(const id of Object.keys(night.entries)){
+        const member=await guild.members.fetch({user:id,force:true});
+        if(!isParticipant(member,id,cfg,i.user.id,m=>isStoryteller(m,cfg)))throw Error('Roster First Night memuat non-peserta; periksa roster sebelum mengirim DM.');
+      }
+    }
     nightPreviews.delete(guild.id);
     night.plan=buildPlan(night);persist();
     const result=await deliver(night,async(id,content)=>{
-      const member=await guild.members.fetch(id);
-      if(member.user.bot || id===i.user.id || isStoryteller(member,cfg))throw new Error('Bukan pemain.');
+      const member=await guild.members.fetch({user:id,force:!!cfg.playerRole});
+      if(!isParticipant(member,id,cfg,i.user.id,m=>isStoryteller(m,cfg)))throw new Error('Bukan pemain.');
       await member.send({content,allowedMentions:mentions});
     },persist);
     return 'DM berhasil: '+result.ok.length+' | Sudah terkirim sebelumnya: '+result.skipped.length+
@@ -393,13 +420,24 @@ async function handleBallot(i){
       const sub=button?parts[3]:i.options.getSubcommand();
       const playerAction=button&&['yes','pass'].includes(sub);
       if(!playerAction&&!permitted(i,cfg))throw Error('Hanya Storyteller yang boleh melakukan ini.');
-      if(playerAction&&(i.user.bot||isStoryteller(i.member,cfg)))throw Error('Hanya pemain yang memiliki hak suara.');
+      if(playerAction){
+        const member=cfg.playerRole?await i.guild.members.fetch({user:i.user.id,force:true}):i.member;
+        if(!isParticipant(member,i.user.id,cfg,null,m=>isStoryteller(m,cfg)))throw Error('Hanya pemain yang memiliki hak suara.');
+      }
       if(cfg.phase!=='day')throw Error('Voting hanya tersedia pada fase Day.');
       const day=structuredClone(cfg.voting??newVotingDay());
       const night=structuredClone(cfg.firstNight??freshNight());
       const persist=()=>store.set(i.guildId,{...cfg,voting:day,firstNight:night});
       if(button&&(!day.active||parts[2]!==day.active.id||i.message.id!==day.active.messageId))throw Error('Voting ini sudah tidak aktif.');
       if(sub==='nominate'){
+        if(cfg.playerRole){
+          const invalid=[];
+          for(const id of Object.keys(night.entries)){
+            const m=await i.guild.members.fetch({user:id,force:true});
+            if(!isParticipant(m,id,cfg,i.user.id,x=>isStoryteller(x,cfg)))invalid.push(id);
+          }
+          if(invalid.length)throw Error('Roster First Night memuat non-peserta. Periksa roster sebelum voting: '+invalid.map(id=>'<@'+id+'>').join(', '));
+        }
         const b=openBallot(day,night,i.options.getUser('nominator',true).id,i.options.getUser('nominee',true).id);
         if(b.eligible.includes(i.user.id)||b.nominator===i.user.id||b.nominee===i.user.id)throw Error('Storyteller tidak boleh ikut roster pemain.');
         const channel=i.channel;
@@ -460,16 +498,18 @@ client.on(Events.InteractionCreate,async i=>{
       const cfg=store.get(i.guildId);
       if(name==='setup')return setup(i);
       if(name==='roles')return roleReference(i);
+      if(name==='playerrole')return configurePlayerRole(i,cfg);
       await getTown(i.guild,cfg);
       if(name==='suggest'){
-        const players=await detectPlayers([...i.guild.voiceStates.cache.values()],cfg,i.user.id,m=>isStoryteller(m,cfg),id=>i.guild.members.fetch(id));
-        if(players.length<5||players.length>15)return 'Pemain Daytime terdeteksi: '+players.length+' (bot dan Storyteller dikecualikan). Advisor mendukung 5–15 pemain. '+players.slice(0,20).map(id=>'<@'+id+'>').join(', ')+(players.length>20?' …':'');
+        await ensurePlayerRole(i.guild,cfg);
+        const players=await detectPlayers([...i.guild.voiceStates.cache.values()],cfg,i.user.id,m=>isStoryteller(m,cfg),id=>i.guild.members.fetch({user:id,force:true}));
+        if(players.length<5||players.length>15)return 'Pemain Daytime terdeteksi: '+players.length+' (sesuai filter peserta). Advisor mendukung 5–15 pemain. '+players.slice(0,20).map(id=>'<@'+id+'>').join(', ')+(players.length>20?' …':'');
         const options={difficulty:i.options.getString('difficulty')??'balanced',baron:i.options.getBoolean('baron')??false};
         return formatSuggestion(players,options,recommend(players.length,options));
       }
       if(name==='notes')return storyNotes(i,cfg);
       if(name==='firstnight' || name.startsWith('fn-send:')) return firstNight(i,cfg,name);
-      if(name==='status') return 'Town Square: <#'+cfg.square+'>\nNight: <#'+cfg.nightCategory+'>\nPhase: '+cfg.phase+'\nCottage tercatat: '+Object.keys(cfg.cottages).length+'\nTimer: '+(timers.has(i.guildId)?'aktif':'tidak aktif');
+      if(name==='status') return 'Town Square: <#'+cfg.square+'>\nNight: <#'+cfg.nightCategory+'>\nPhase: '+cfg.phase+'\nRole peserta: '+(cfg.playerRole?'<@&'+cfg.playerRole+'>':'belum diatur (mode lama)')+'\nCottage tercatat: '+Object.keys(cfg.cottages).length+'\nTimer: '+(timers.has(i.guildId)?'aktif':'tidak aktif');
       if(name==='stoptimer'){cancelTimer(i.guildId);return 'Timer dihentikan.';}
       if(name==='timer'){
         if(cfg.phase!=='day') throw new Error('Timer diskusi hanya tersedia pada fase Day; jalankan /day dulu.');
