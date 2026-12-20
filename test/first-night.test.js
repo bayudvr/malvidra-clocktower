@@ -56,3 +56,25 @@ test('delivery aborts on persistence failure',async()=>{
   await assert.rejects(deliver(n,async id=>calls.push(id),()=>{throw Error('disk full');}));
   assert.deepEqual(calls,['1']);
 });
+
+test('retry resumes the script reference without resending a delivered role',async()=>{
+  const night=freshNight();
+  assign(night,'1',{role:'Dreamer',info:'x'.repeat(1700),team:'good',eligible:'neither'});
+  const reference=['Script roles','Townsfolk '+('example role, '.repeat(30))];
+  night.plan=buildPlan(night,reference);
+  assert.equal(night.plan[0].followUps.length,1);
+  const sent=[];
+  const first=await deliver(night,async(id,content)=>{
+    if(content.startsWith('Script roles'))throw Error('Cottage temporarily unavailable');
+    sent.push(content);
+  },()=>{});
+  assert.deepEqual(first.failed,['1']);
+  assert.equal(night.sentParts['1'],1);
+  const restored=JSON.parse(JSON.stringify(night));
+  const retry=await deliver(restored,async(id,content)=>sent.push(content),()=>{});
+  assert.deepEqual(retry.ok,['1']);
+  assert.equal(sent.length,2);
+  assert.match(sent[0],/Role: Dreamer/);
+  assert.equal(sent[1],reference.join('\n'));
+  assert.equal(restored.sentParts['1'],undefined);
+});

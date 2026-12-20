@@ -30,13 +30,43 @@ export const roles=rows.map(([name,type,summary])=>({
   url:wiki+name.replace(/ /g,'_'), selectable:name!=='Drunk'
 }));
 export const roleChoices=(includeHidden=false)=>roles.filter(r=>includeHidden||r.selectable).map(r=>({name:r.name+' · '+r.type,value:r.id}));
-export function findRole(id){const r=roles.find(r=>r.id===id);if(!r)throw Error('Role tidak ditemukan.');return r;}
-export function catalogEntry(id,info='',eligible) {
-  const r=findRole(id);
-  if(!r.selectable)throw Error('Drunk harus diberi perceived Townsfolk melalui randomizer, bukan dipilih sebagai role DM.');
+export function findRole(id,pool=roles){const r=pool.find(r=>r.id===id);if(!r)throw Error('Role tidak ditemukan.');return r;}
+export function catalogEntry(id,info='',eligible,pool=roles) {
+  const r=findRole(id,pool);
+  if(!r.selectable)throw Error(r.id==='drunk'?'Drunk harus diberi perceived Townsfolk melalui randomizer, bukan dipilih sebagai role DM.':'Role ini dikelola oleh Storyteller dan tidak di-assign ke pemain.');
   const defaultEligibility=r.type==='Townsfolk'?'both':r.type==='Outsider'?'red-herring':'neither';
   const e=eligible??defaultEligibility;
   if(r.type!=='Townsfolk' && ['drunk','both'].includes(e))throw Error('Kandidat Drunk harus perceived Townsfolk.');
   if(r.team!=='good' && e!=='neither')throw Error('Kandidat harus Good.');
-  return {role:r.name,roleKey:r.id,roleType:r.type,team:r.team,eligible:e,roleText:r.summary+'\nReferensi: <'+r.url+'>',info};
+  return {role:r.name,roleKey:r.id,roleType:r.type,team:r.team,eligible:e,roleText:r.summary+(r.url?'\nReferensi: <'+r.url+'>':''),info};
+}
+
+export function roleReferenceLines(script) {
+  const lines = ['**'+script.name+' · Daftar role script**'];
+  const groups = Map.groupBy(script.roles, role => role.type);
+  for (const [type, group] of groups) {
+    const label = '**'+type+'** ';
+    let line = label;
+    for (const {name} of group) {
+      const next = line === label ? name : ', '+name;
+      if (line.length + next.length > 450) {
+        lines.push(line);
+        line = label+name;
+      } else {
+        line += next;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+export const roleLookup = 'Pakai `/roles show` dan pilih nama role untuk baca kemampuannya. Responsnya hanya terlihat olehmu.';
+
+export function firstNightReference(script) {
+  return [
+    'Saat ngobrol, kamu boleh bluff dengan mengaku sebagai role lain di script ini atau merahasiakan role-mu. Ini berlaku buat Good dan Evil.',
+    roleLookup+' Pakai `/roles list` untuk membuka lagi daftar role.',
+    ...roleReferenceLines(script),
+  ];
 }

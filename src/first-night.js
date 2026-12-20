@@ -34,13 +34,28 @@ export function drawHidden(night, {drunk, redHerring, distinct = false, drunkMod
   return night.hidden;
 }
 
-export function buildPlan(night) {
+export function messageChunks(lines, limit = 1800) {
+  const chunks = [];
+  let chunk = '';
+  for (const line of lines) {
+    if (chunk && chunk.length + line.length + 1 > limit) {
+      chunks.push(chunk);
+      chunk = '';
+    }
+    chunk = chunk ? chunk+'\n'+line : line;
+  }
+  if (chunk) chunks.push(chunk);
+  return chunks;
+}
+
+export function buildPlan(night, reference = []) {
   const entries = Object.entries(night.entries);
   if (!entries.length) throw new Error('Belum ada role yang di-assign.');
   if (night.plan) return night.plan;
   const demons = entries.filter(([,e]) => e.team === 'demon');
   const minions = entries.filter(([,e]) => e.team === 'minion');
   if (night.evilCall && (demons.length !== 1 || !minions.length)) throw new Error('Evil Call otomatis memerlukan 1 Demon dan minimal 1 Minion. Untuk pengecualian, matikan Evil Call dan isi info individual.');
+  const referenceMessages = messageChunks(reference);
   return entries.map(([id,e]) => {
     const lines = ['**First Night — Private Information**', 'Role: ' + e.role, '', ...(e.roleText ? [e.roleText] : []), ...(e.info ? [e.info] : [])];
     if (night.evilCall && e.team === 'minion') {
@@ -51,22 +66,34 @@ export function buildPlan(night) {
       if (night.bluffs) lines.push('Bluffs: ' + night.bluffs);
     }
     const content = lines.join('\n');
-    if (content.length > 2000) throw new Error('DM terlalu panjang untuk pemain ' + id + '.');
-    return {id, content};
+    if (content.length > 2000) throw new Error('Pesan terlalu panjang untuk pemain ' + id + '.');
+    if (!referenceMessages.length) return {id, content};
+    if (referenceMessages.length === 1 && content.length + referenceMessages[0].length + 2 <= 2000)
+      return {id, content:content+'\n\n'+referenceMessages[0]};
+    return {id, content, followUps:referenceMessages};
   });
 }
 
 export async function deliver(night, send, persist) {
   if (!night.plan) throw new Error('Belum ada rencana pengiriman yang dikonfirmasi.');
   const result = {ok:[],failed:[],skipped:[]};
-  for (const {id,content} of night.plan) {
+  for (const {id,content,followUps=[]} of night.plan) {
     if (night.sent[id]) { result.skipped.push(id); continue; }
-    try { await send(id, content); }
-    catch { result.failed.push(id); continue; }
-    night.sent[id] = true;
-    // A storage failure stops delivery rather than silently risking duplicates.
-    await persist();
-    result.ok.push(id);
+    const messages = [content,...followUps];
+    for (let step = night.sentParts?.[id] ?? 0; step < messages.length; step++) {
+      try { await send(id, messages[step]); }
+      catch { result.failed.push(id); break; }
+      if (step+1 === messages.length) {
+        night.sent[id] = true;
+        if (night.sentParts) delete night.sentParts[id];
+      } else {
+        night.sentParts ??= {};
+        night.sentParts[id] = step+1;
+      }
+      // Record each part before continuing so a retry doesn't repeat it.
+      await persist();
+    }
+    if (night.sent[id]) result.ok.push(id);
   }
   return result;
 }
