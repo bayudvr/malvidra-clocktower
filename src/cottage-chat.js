@@ -12,6 +12,7 @@ export async function sendToCottage(guild, cfg, member, bot, controller, content
       Object.entries(cfg.cottages).some(([owner, cottage]) => cottage === id && owner !== member.id))
     throw Error('Cottage tersimpan tidak valid.');
 
+  // Periksa izin channel dan penghuni cottage sebelum mengirim informasi rahasia.
   const overwrites = channel.permissionOverwrites.cache;
   const everyone = overwrites.get(guild.id);
   if (!everyone?.deny.has(P.ViewChannel) || everyone.allow.has(P.ViewChannel))
@@ -39,6 +40,7 @@ export async function sendToCottage(guild, cfg, member, bot, controller, content
   if (!channel.permissionsFor(bot)?.has([P.ViewChannel, P.SendMessages]) ||
       !channel.permissionsFor(member)?.has([P.ViewChannel, P.ReadMessageHistory]))
     throw Error('Periksa izin View Channel, Send Messages, dan Read Message History di cottage.');
+  // Posisi pemain bisa berubah selama pemeriksaan izin Discord.
   if (guild.voiceStates.cache.get(member.id)?.channelId !== id)
     throw Error('Pemain sudah meninggalkan cottage.');
 

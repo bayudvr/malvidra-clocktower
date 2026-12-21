@@ -1,5 +1,7 @@
+import {isFortuneTeller} from './reminders.js';
 import { randomInt, randomUUID } from 'node:crypto';
 
+// Satu sesi menyimpan assignment awal, penanda rahasia, dan progres pengiriman tiap pemain.
 export const freshNight = () => ({
   id: randomUUID(), entries: {}, evilCall: false, bluffs: '', hidden: {}, plan: null, sent: {}
 });
@@ -14,17 +16,24 @@ export function assign(night, id, entry) {
   if (!entry.role.trim() || !(entry.roleText || entry.info || '').trim()) throw new Error('Role dan penjelasan tidak boleh kosong.');
   if (entry.team !== 'good' && entry.eligible !== 'neither') throw new Error('Kandidat Drunk/Red Herring harus bertim Good.');
   night.entries[id] = entry;
+  if(night.abilityUses)delete night.abilityUses[id];
   // Changing the roster requires a fresh, explicit draw.
   night.hidden = {};
+  delete night.reminders;
 }
 
 export function drawHidden(night, {drunk, redHerring, distinct = false, drunkMode = 'outsider'}, pick = randomInt) {
   editable(night);
+  if(redHerring&&!Object.values(night.entries).some(isFortuneTeller))
+    throw Error('Red Herring memerlukan Fortune Teller di roster.');
   const candidates = type => Object.entries(night.entries)
-    .filter(([,e]) => e.team === 'good' && (e.eligible === type || e.eligible === 'both'))
+    .filter(([,e]) => (type==='red-herring'&&e.alignment==='good')||
+      (e.team==='good'&&(e.eligible===type||e.eligible==='both')&&
+        (type!=='drunk'||drunkMode==='condition'||!e.roleType||e.roleType==='Townsfolk')))
     .map(([id]) => id);
   const d = drunk ? candidates('drunk') : [null];
   const r = redHerring ? candidates('red-herring') : [null];
+  // Undi dari pasangan kandidat yang valid agar opsi distinct tetap bisa dipenuhi.
   const pairs = d.flatMap(a => r.filter(b => !distinct || !a || !b || a !== b).map(b => [a,b]));
   if (!pairs.length) throw new Error('Kandidat tidak cukup untuk draw ini. Cek eligibility atau nonaktifkan distinct.');
   if(!['condition','outsider'].includes(drunkMode))throw Error('Mode Drunk tidak dikenal.');
@@ -48,6 +57,7 @@ export function messageChunks(lines, limit = 1800) {
   return chunks;
 }
 
+// Susun pesan dari role yang dipercaya pemain. Tim aktual menentukan siapa yang menerima Evil Call.
 export function buildPlan(night, reference = []) {
   const entries = Object.entries(night.entries);
   if (!entries.length) throw new Error('Belum ada role yang di-assign.');
@@ -80,8 +90,9 @@ export async function deliver(night, send, persist) {
   for (const {id,content,followUps=[]} of night.plan) {
     if (night.sent[id]) { result.skipped.push(id); continue; }
     const messages = [content,...followUps];
+    // Mulai dari bagian yang belum tercatat terkirim untuk pemain ini.
     for (let step = night.sentParts?.[id] ?? 0; step < messages.length; step++) {
-      try { await send(id, messages[step]); }
+      try { await send(id, messages[step], step); }
       catch { result.failed.push(id); break; }
       if (step+1 === messages.length) {
         night.sent[id] = true;

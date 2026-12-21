@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import { randomInt } from 'node:crypto';
-import { roles, findRole } from './catalog.js';
+import { roles, catalogue, findRole } from './catalog.js';
 import { composition } from './setup-advisor.js';
 
 const scriptOrigin = 'https://script.bloodontheclocktower.com';
@@ -8,7 +8,7 @@ const dataOrigin = 'https://release.botc.app/resources/data/';
 const types = ['Townsfolk', 'Outsider', 'Minion', 'Demon', 'Traveller', 'Fabled', 'Loric'];
 const officialId = id => id.replaceAll('-', '');
 export const defaultScript = { name: 'Trouble Brewing', roles };
-const builtIn = new Map(roles.map(role => [officialId(role.id), role]));
+const builtIn = new Map(catalogue.map(role => [officialId(role.id), role]));
 
 export function decodeScriptLink(link) {
   let url;
@@ -16,6 +16,7 @@ export function decodeScriptLink(link) {
   catch { throw Error('Tempel link dari tombol Copy Script Link.'); }
   if (url.origin !== scriptOrigin || url.pathname !== '/' || url.username || url.password)
     throw Error('Gunakan link dari Script Tool resmi.');
+  // Parameter script menyimpan data JSON yang dikompresi gzip dan dikodekan dengan base64.
   let payload = url.searchParams.get('script');
   if (!payload) throw Error('Link belum memuat script. Klik Copy Script Link di Script Tool.');
   try {
@@ -81,6 +82,8 @@ export function buildScript(entries, { characters, nightOrder }) {
       otherNightReminder: cleanText(data.otherNightReminder, 450),
       firstNight: Number.isFinite(data.firstNight) ? data.firstNight : 0,
       otherNight: Number.isFinite(data.otherNight) ? data.otherNight : 0,
+      reminderNames: [...new Set([...(Array.isArray(data.reminders)?data.reminders:[]),
+        ...(Array.isArray(data.remindersGlobal)?data.remindersGlobal:[])].map(value=>cleanText(value,80)).filter(Boolean))].slice(0,20),
       setup: data.setup === true || /\[[^\]]+\]\s*$/.test(ability),
       homebrew: inline,
     });
@@ -88,6 +91,7 @@ export function buildScript(entries, { characters, nightOrder }) {
   if (unknown.size) throw Error('Karakter belum bisa dibaca: '+[...unknown].slice(0, 12).join(', ')+'. Pastikan karakter homebrew memuat nama, tim, dan ability.');
   if (!roleMap.size) throw Error('Script belum berisi karakter.');
   const scriptRoles = [...roleMap.values()];
+  // Pakai urutan bawaan link jika tersedia, lalu tambahkan karakter yang punya posisi malam sendiri.
   const orderFor = phase => {
     const ordered = Array.isArray(metadata?.[phase]) ? metadata[phase] : nightOrder[phase];
     const known = ordered.flatMap(id => {
@@ -140,6 +144,7 @@ export function suggestScript(script, players, baron, pick = randomInt) {
   const counts = composition(players, baron);
   const selectedBaron = script.roles.find(role => role.id === 'baron' && !role.homebrew && role.type === 'Minion');
   if (baron && !selectedBaron) throw Error('Baron resmi tidak ada di script aktif.');
+  // Saran otomatis memakai karakter standar tanpa pengubah setup. Baron ditangani tersendiri.
   const pool = script.roles.filter(role => role.selectable && !role.setup && !role.homebrew);
   const choose = (items, count, type) => {
     const candidates = [...items];

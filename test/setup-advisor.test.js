@@ -15,13 +15,13 @@ test('all supported sizes and difficulties yield unique roles with expected coun
       const all=[...r.town,...r.outsiders,...r.minions,...r.demon];
       assert.equal(new Set(all).size,n);
       assert.equal(all.length,n);
-      assert.ok(!all.includes('drunk'));
+      assert.equal(Boolean(r.mask),all.includes('drunk'));
       for(const [group,type,count] of [[r.town,'Townsfolk',townsfolk],[r.outsiders,'Outsider',outsider],[r.minions,'Minion',minion],[r.demon,'Demon',1]]){
         assert.equal(group.length,count);
         assert.ok(group.every(id=>findRole(id).type===type));
       }
-      assert.ok(r.drunkCandidates.length&&r.drunkCandidates.every(id=>r.town.includes(id)));
-      assert.deepEqual(r.redHerringCandidates,[...r.town,...r.outsiders]);
+      if(r.mask)assert.ok(!all.includes(r.mask)&&!r.bluffs.includes(r.mask)&&findRole(r.mask).type==='Townsfolk');
+      assert.deepEqual(r.redHerringCandidates,[...r.town,r.mask].includes('fortune-teller')?[...r.town,...r.outsiders]:[]);
       assert.equal(r.evilCall,n>=7);
       assert.equal(r.bluffs.length,n>=7?3:0);
       assert.equal(new Set(r.bluffs).size,r.bluffs.length);
@@ -32,13 +32,14 @@ test('all supported sizes and difficulties yield unique roles with expected coun
   assert.throws(()=>composition(4));assert.throws(()=>composition(16));
 });
 
-test('Baron shifts two slots and rejects impossible house-rule setups',()=>{
+test('Baron shifts two slots and supports all four official Outsiders',()=>{
   for(let n=5;n<=15;n++){
-    if(composition(n).outsider===2){assert.throws(()=>recommend(n,{baron:true}),/4/);continue;}
+
     const r=recommend(n,{baron:true},()=>0);
     assert.equal(r.town.length,composition(n).townsfolk-2);
     assert.equal(r.outsiders.length,composition(n).outsider+2);
     assert.ok(r.minions.includes('baron'));
+    if(r.counts.outsider===4)assert.ok(r.mask);
   }
 });
 
@@ -54,7 +55,7 @@ test('permanent drunk keeps original role and marker private, without leaking to
   const n=freshNight();
   assign(n,'1',catalogEntry('washerwoman'));
   assign(n,'2',catalogEntry('imp'));
-  drawHidden(n,{drunk:true,redHerring:true,drunkMode:'condition'},()=>0);
+  drawHidden(n,{drunk:true,redHerring:false,drunkMode:'condition'},()=>0);
   assert.equal(n.entries['1'].role,'Washerwoman');
   assert.equal(n.drunkMode,'condition');
   assert.match(playerMarkers(n,'1')[0],/permanen/);

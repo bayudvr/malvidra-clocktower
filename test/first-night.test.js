@@ -4,7 +4,7 @@ import {freshNight,assign,drawHidden,buildPlan,deliver} from '../src/first-night
 const make = () => {
   const n=freshNight();
   for(const [id,team,eligible] of [['1','good','both'],['2','good','drunk'],['3','good','red-herring'],['4','demon','neither'],['5','minion','neither'],['6','minion','neither']]){
-    assign(n,id,{role:'Role '+id,info:'Private info '+id,team,eligible});
+    assign(n,id,{role:id==='3'?'Fortune Teller':'Role '+id,info:'Private info '+id,team,eligible});
   }
   return n;
 };

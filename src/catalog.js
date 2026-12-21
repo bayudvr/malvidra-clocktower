@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+import {editions,travellers,fabled,scripts} from './editions.js';
 // Unofficial, original Indonesian quick-reference notes. No official ability text or art.
 const wiki='https://wiki.bloodontheclocktower.com/';
 const rows=[
@@ -24,17 +26,62 @@ const rows=[
   ['Scarlet Woman','Minion','Jika Demon mati ketika sebelum kematian itu masih ada minimal lima pemain hidup, kamu dapat mengambil alih sebagai Demon. Traveller tidak ikut dihitung.'],
   ['Imp','Demon','Mulai malam kedua, tentukan target kematian. Jika memilih diri sendiri dan berhasil mati dengan kemampuan itu, seorang Minion hidup mengambil alih sebagai Imp.']
 ];
-export const roles=rows.map(([name,type,summary])=>({
-  id:name.toLowerCase().replace(/ /g,'-'), name,type,summary,
-  team: type==='Minion'?'minion':type==='Demon'?'demon':'good',
-  url:wiki+name.replace(/ /g,'_'), selectable:name!=='Drunk'
-}));
-export const roleChoices=(includeHidden=false)=>roles.filter(r=>includeHidden||r.selectable).map(r=>({name:r.name+' · '+r.type,value:r.id}));
-export function findRole(id,pool=roles){const r=pool.find(r=>r.id===id);if(!r)throw Error('Role tidak ditemukan.');return r;}
-export function catalogEntry(id,info='',eligible,pool=roles) {
+function character(script,name,type,summary){
+  return {script,name,type,summary,id:name.toLowerCase().replaceAll(' ','-').replaceAll("'",''),
+    team:type==='Minion'?'minion':type==='Demon'?'demon':type==='Traveller'?'other':'good',
+    url:wiki+name.replaceAll(' ','_'),selectable:!['Drunk','Lunatic'].includes(name)&&type!=='Fabled'};
+}
+const group=(script,type,entries)=>Object.entries(entries).map(([name,text])=>character(script,name,type,text));
+export const roles=rows.map(row=>character('tb',...row));
+export const catalogue=[...roles,
+  ...Object.entries(editions).flatMap(([script,types])=>Object.entries(types).flatMap(([type,entries])=>group(script,type,entries))),
+  ...Object.entries(travellers).flatMap(([script,entries])=>group(script,'Traveller',entries)),
+  ...group('all','Fabled',fabled)];
+export const scriptChoices=Object.entries(scripts).map(([value,name])=>({value,name}));
+export function findRole(id,pool=catalogue){
+  const r=pool.find(r=>r.id===id);
+  if(!r)throw Error('Role tidak ditemukan. Gunakan pilihan dari daftar.');
+  return r;
+}
+export const scriptKey=script=>typeof script==='object'&&script?.roles?'custom':script??'tb';
+export function scriptPanelKey(script){
+  const key=scriptKey(script);
+  return key==='custom'?createHash('sha256').update(JSON.stringify(script)).digest('hex').slice(0,10):key;
+}
+export const scriptName=script=>scriptKey(script)==='custom'?script.name:scripts[scriptKey(script)];
+export const byScript=(script='tb')=>(scriptKey(script)==='custom'?script.roles:catalogue.filter(r=>r.script===script))
+  .filter(r=>!['Traveller','Fabled','Loric'].includes(r.type));
+export const choices=list=>list.map(r=>({name:r.name+' · '+r.type,value:r.id}));
+export const roleChoices=(includeHidden=false,script='tb')=>choices(byScript(script).filter(r=>includeHidden||r.selectable));
+export function autocomplete(script,query,reference){
+  if(scriptKey(script)==='custom'){
+    const q=query.trim().toLowerCase();
+    return choices((reference?script.roles:byScript(script).filter(r=>r.selectable))
+      .filter(r=>r.name.toLowerCase().includes(q)||r.id.includes(q))).slice(0,25);
+  }
+  const q=query.toLowerCase().replace(/[^a-z]/g,'');
+  return choices((reference?catalogue:byScript(script).filter(r=>r.selectable))
+    .filter(r=>r.id.replace(/-/g,'').includes(q))).slice(0,25);
+}
+export function travellersFor(script){
+  const roles=[...catalogue,...(script?.roles??[])].filter(role=>role.type==='Traveller');
+  return [...new Map(roles.map(role=>[role.id,role])).values()];
+}
+export function travellerEntry(id,alignment,info='',pool){
   const r=findRole(id,pool);
-  if(!r.selectable)throw Error(r.id==='drunk'?'Drunk harus diberi perceived Townsfolk melalui randomizer, bukan dipilih sebagai role DM.':'Role ini dikelola oleh Storyteller dan tidak di-assign ke pemain.');
-  const defaultEligibility=r.type==='Townsfolk'?'both':r.type==='Outsider'?'red-herring':'neither';
+  if(r.type!=='Traveller'||!['good','evil'].includes(alignment))throw Error('Pilih Traveller dan timnya.');
+  return {...catalogEntry(id,info,undefined,pool),alignment,roleText:'Tim: '+(alignment==='evil'?'Evil':'Good')+'\n'+r.summary+(r.url?'\nReferensi: <'+r.url+'>':'')};
+}
+export function lunaticEntry(id,info='',pool){
+  const r=findRole(id,pool);
+  if((!pool&&r.script!=='bmr')||r.type!=='Demon')throw Error('Pilih Demon dari script yang memiliki Lunatic.');
+  return {...catalogEntry(id,info,undefined,pool),team:'good',actualRole:'Lunatic'};
+}
+export function catalogEntry(id,info='',eligible,pool) {
+  const r=findRole(id,pool);
+  if(r.type==='Fabled'||r.name==='Lunatic')throw Error('Gunakan pengaturan khusus '+r.name+' di panel.');
+  if(!r.selectable)throw Error('Drunk harus diberi perceived Townsfolk melalui randomizer, bukan dipilih sebagai role DM.');
+  const defaultEligibility=!pool&&r.script!=='tb'?'neither':r.type==='Townsfolk'?'both':r.type==='Outsider'?'red-herring':'neither';
   const e=eligible??defaultEligibility;
   if(r.type!=='Townsfolk' && ['drunk','both'].includes(e))throw Error('Kandidat Drunk harus perceived Townsfolk.');
   if(r.team!=='good' && e!=='neither')throw Error('Kandidat harus Good.');
@@ -47,7 +94,9 @@ export function roleReferenceLines(script) {
   for (const [type, group] of groups) {
     const label = '**'+type+'** ';
     let line = label;
-    for (const {name} of group) {
+    for (const role of group) {
+      const name=script.roles.some(other=>other!==role&&other.name.toLowerCase()===role.name.toLowerCase())?
+        role.name+' (`'+role.id+'`)':role.name;
       const next = line === label ? name : ', '+name;
       if (line.length + next.length > 450) {
         lines.push(line);

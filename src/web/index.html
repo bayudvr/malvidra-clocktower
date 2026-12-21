@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Malvidra · Storyteller</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="login" class="login">
+    <div class="panel">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span> MALVIDRA</div>
+      <h1>Dashboard Storyteller</h1>
+      <p id="login-message">Jalankan <code>/web</code> di Discord, lalu buka tautan privat pada komputer ini.</p>
+      <form id="login-form">
+        <label class="field">Tautan privat dari Discord
+          <input id="login-link" type="text" autocomplete="off" spellcheck="false" maxlength="300" required>
+        </label>
+        <button class="primary" type="submit">Masuk</button>
+      </form>
+    </div>
+  </div>
+  <div id="dashboard" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span> MALVIDRA</div>
+      <nav aria-label="Navigasi dashboard">
+        <button type="button" data-tab="overview" aria-current="page">Ringkasan</button>
+        <button type="button" data-tab="lobby">Lobi &amp; karakter</button>
+        <button type="button" data-tab="night">Asisten malam</button>
+        <button type="button" data-tab="voting">Voting</button>
+        <button type="button" data-tab="settings">Pengaturan</button>
+      </nav>
+      <div class="account">
+        <strong id="operator"></strong>
+        <span id="server"></span>
+        <button type="button" id="logout">Keluar dari dashboard</button>
+      </div>
+    </aside>
+    <main>
+      <header class="page-header">
+        <h1 id="page-title">Ringkasan</h1>
+        <div class="header-actions">
+          <span id="connection" role="status"></span>
+          <button type="button" id="refresh">Perbarui</button>
+        </div>
+      </header>
+      <p id="alert" class="alert" role="status" hidden></p>
+      <div id="view"></div>
+    </main>
+  </div>
+  <dialog id="action-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-header">
+      <h2 id="dialog-title"></h2>
+      <button type="button" id="close-dialog" class="close" aria-label="Tutup">×</button>
+    </div>
+    <div id="dialog-body"></div>
+  </dialog>
+</body>
+</html>

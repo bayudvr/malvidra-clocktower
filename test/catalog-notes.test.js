@@ -29,7 +29,7 @@ test('pick can omit optional extra info and retain reference when editing clue',
   assert.match(buildPlan(n)[0].content,/jumlah pasangan/);
 });
 test('hidden markers, private notes and conditions never appear in DM',()=>{
-  const n=freshNight();assign(n,'1',catalogEntry('chef'));assign(n,'2',catalogEntry('saint'));
+  const n=freshNight();assign(n,'1',catalogEntry('fortune-teller'));assign(n,'2',catalogEntry('saint'));
   drawHidden(n,{drunk:true,redHerring:true,distinct:true},()=>0);
   setCondition(n,'1','poisoned',true,'secret-source','dusk');
   addNote(n,'1','secret-note');
